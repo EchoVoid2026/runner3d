@@ -1,0 +1,1294 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>像素跑酷进化录</title>
+<style>
+/* ── Global ── */
+*{margin:0;padding:0;box-sizing:border-box;}
+html,body{
+  width:100%;height:100%;background:#1a0a00;overflow:hidden;
+  font-family:'Courier New',Courier,monospace;
+  -webkit-user-select:none;user-select:none;
+  /* Prevent all touch default behaviors globally */
+  touch-action:none;
+}
+/* Canvas fills viewport; touch-action:none blocks scroll/zoom on canvas itself */
+#c{display:block;width:100%;height:100%;touch-action:none;}
+
+/* ── HUD overlay ── */
+#hud{
+  position:fixed;top:0;left:0;width:100%;height:100%;
+  pointer-events:none;
+  touch-action:none;
+}
+#hearts{position:absolute;top:14px;left:14px;font-size:22px;letter-spacing:2px;text-shadow:0 0 8px #ff4444;}
+#score{position:absolute;top:14px;right:52px;text-align:right;color:#fff;text-shadow:1px 1px 0 #000;}
+#score-num{font-size:22px;font-weight:bold;color:#ffe066;}
+#score-dist{font-size:13px;color:#ccc;}
+#score-best{font-size:11px;color:#aad4ff;}
+#debug-hud{position:absolute;top:14px;left:50%;transform:translateX(-50%);
+  color:#0f0;font-size:11px;background:rgba(0,0,0,0.6);padding:2px 8px;border-radius:3px;display:none;}
+
+/* ── Mute button — pointer-events:all so it's tappable ── */
+#btn-mute{
+  position:fixed;top:14px;right:12px;
+  width:34px;height:34px;border-radius:6px;border:none;
+  background:rgba(0,0,0,0.45);color:#fff;font-size:18px;
+  cursor:pointer;pointer-events:all;touch-action:manipulation;
+  display:flex;align-items:center;justify-content:center;
+  z-index:10;
+}
+#btn-mute:active{background:rgba(255,255,255,0.2);}
+
+/* ── Tutorial hint ── */
+#tut{
+  position:absolute;bottom:22%;left:50%;transform:translateX(-50%);
+  color:#ffe066;font-size:16px;font-weight:bold;text-align:center;
+  text-shadow:0 0 10px rgba(0,0,0,0.9),1px 1px 0 #000;
+  pointer-events:none;transition:opacity 0.4s;white-space:nowrap;
+}
+#tut small{display:block;font-size:11px;color:#ccc;margin-top:4px;}
+
+/* ── Portrait hint ── */
+#portrait-hint{
+  position:fixed;bottom:12px;left:50%;transform:translateX(-50%);
+  background:rgba(0,0,0,0.6);color:#ffe066;font-size:12px;
+  padding:5px 14px;border-radius:4px;pointer-events:none;
+  opacity:0;transition:opacity 0.5s;white-space:nowrap;z-index:20;
+}
+
+/* ── Screens ── */
+.screen{
+  position:fixed;inset:0;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;
+  background:rgba(0,0,0,0.72);color:#fff;
+  transition:opacity 0.25s;
+  touch-action:none;
+}
+.screen.hidden{display:none;}
+.screen h1{font-size:clamp(24px,5vw,42px);color:#ffe066;text-shadow:0 0 20px #ff8800;margin-bottom:8px;}
+.screen p{font-size:clamp(12px,2vw,16px);color:#ccc;margin-bottom:24px;}
+.btn{
+  padding:12px 32px;font-size:clamp(14px,2.5vw,20px);font-family:inherit;font-weight:bold;
+  background:#e06000;color:#fff;border:none;border-radius:6px;cursor:pointer;
+  box-shadow:0 4px 16px rgba(0,0,0,0.5);transition:background 0.15s,transform 0.1s;
+  pointer-events:all;touch-action:manipulation;
+}
+.btn:hover{background:#ff7700;transform:scale(1.04);}
+.btn:active{transform:scale(0.97);}
+#dead-score{font-size:clamp(18px,3.5vw,28px);color:#ffe066;margin-bottom:6px;}
+#dead-best{font-size:clamp(12px,2vw,16px);color:#aad4ff;margin-bottom:20px;}
+</style>
+</head>
+<body>
+
+<canvas id="c"></canvas>
+
+<!-- HUD (HTML overlay, not drawn in 3D) -->
+<div id="hud">
+  <div id="hearts"></div>
+  <div id="score">
+    <div id="score-num">0</div>
+    <div id="score-dist">0 m</div>
+    <div id="score-best">BEST 0</div>
+  </div>
+  <div id="debug-hud"></div>
+</div>
+
+<button id="btn-mute" title="静音 (M)">🔊</button>
+<div id="portrait-hint">📱 横屏体验更好</div>
+<div id="tut">空格 / 点按 = 跳 · 按住跳更高<small>躲开前方的坑！</small></div>
+
+<!-- Start screen -->
+<div class="screen" id="screen-start">
+  <h1>像素跑酷进化录</h1>
+  <p>自动跑酷 · 跳坑 · 踩石 · 越跑越快</p>
+  <button class="btn" id="btn-start">开始游戏</button>
+  <p style="margin-top:14px;font-size:11px;color:#888">空格 / 点击 / 触屏 → 跳跃</p>
+</div>
+
+<!-- Death screen -->
+<div class="screen hidden" id="screen-dead">
+  <h1>力竭倒下</h1>
+  <div id="dead-score">0 m · 0 分</div>
+  <div id="dead-best">最高分 0</div>
+  <button class="btn" id="btn-retry">再来一局</button>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.1/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.1/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+// ══════════════════════════════════════════════════════════════
+// ░░  SECTION: CONFIG
+// ══════════════════════════════════════════════════════════════
+
+const BASE_W   = 480;
+const BASE_H   = 270;
+const GROUND_Y = 212;   // logic Y at ground surface (y↓ in logic)
+const PLAYER_X = 96;    // fixed logic X of player on screen
+const FIXED    = 1000 / 60;
+const PIT_MAX_W = 64;
+
+const CFG = {
+  gravity:          0.52,
+  runSpeedStart:    2.4,
+  runSpeedMax:      4.8,
+  runAccelPerDist:  0.0003,
+  jumpV:            7.2,
+  holdGravMul:      0.34,
+  holdFramesMax:    18,
+  rockJumpMul:      1.18,
+  invulnFrames:     48,
+  hitstopMs:        45,
+  maxHearts:        5,
+};
+
+// 1 logic pixel = SCALE world units
+const SCALE    = 0.05;
+const GROUND_Z = 0;
+
+// Logic → world coordinate helpers
+function ly(logicY) { return -(logicY - BASE_H * 0.5) * SCALE; }
+function lw(logicW) { return logicW * SCALE; }
+function lh(logicH) { return logicH * SCALE; }
+
+// World Y of the ground surface
+const GY = ly(GROUND_Y);
+// Height of the ground wall (below surface down to bottom of view)
+const GROUND_WALL_H = (BASE_H - GROUND_Y) * SCALE;
+// Thickness of the green grass cap
+const GRASS_H = 0.07;
+
+// ══════════════════════════════════════════════════════════════
+// ░░  SECTION: AUDIO
+// ══════════════════════════════════════════════════════════════
+
+let _AC = null;
+let _muted = localStorage.getItem('pixelrun3d_mute') === '1';
+
+function _ac() {
+  if (!_AC) _AC = new (window.AudioContext || window.webkitAudioContext)();
+  return _AC;
+}
+
+function unlockAudio() {
+  try {
+    const a = _ac();
+    if (a.state === 'suspended') a.resume();
+  } catch(e) {}
+}
+
+function _blip(f, d, t, v, sl) {
+  if (_muted) return;
+  try {
+    const a = _ac();
+    const o = a.createOscillator(), g = a.createGain();
+    o.type = t || 'square';
+    o.frequency.value = f;
+    if (sl) o.frequency.exponentialRampToValueAtTime(sl, a.currentTime + d);
+    g.gain.value = v || 0.05;
+    g.gain.exponentialRampToValueAtTime(0.0001, a.currentTime + d);
+    o.connect(g); g.connect(a.destination);
+    o.start(); o.stop(a.currentTime + d);
+  } catch(e) {}
+}
+
+function _noise(d, v) {
+  if (_muted) return;
+  try {
+    const a = _ac();
+    const n = Math.ceil(a.sampleRate * d);
+    const buf = a.createBuffer(1, n, a.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / n);
+    const src = a.createBufferSource(), g = a.createGain();
+    src.buffer = buf;
+    g.gain.value = v || 0.12;
+    g.gain.exponentialRampToValueAtTime(0.0001, a.currentTime + d);
+    src.connect(g); g.connect(a.destination); src.start();
+  } catch(e) {}
+}
+
+const SFX = {
+  // Jump: pitch glides up — higher when holding (hold gives higher end freq)
+  jump(held) {
+    const endFreq = held ? 680 : 520;
+    _blip(340, 0.14, 'square', 0.045, endFreq);
+  },
+  // Land: quick low thud
+  land() { _blip(120, 0.06, 'square', 0.07, 60); },
+  // Rock hit: dull thud + noise
+  rockHit() { _noise(0.1, 0.09); _blip(160, 0.12, 'sawtooth', 0.08, 70); },
+  // Fall in pit
+  pit() { _blip(280, 0.4, 'sawtooth', 0.10, 60); },
+  // Hurt (side collision)
+  hurt() { _blip(180, 0.22, 'sawtooth', 0.10, 70); },
+  // Death: descending fail sound
+  die() {
+    _blip(420, 0.18, 'sawtooth', 0.12, 220);
+    setTimeout(() => _blip(300, 0.18, 'sawtooth', 0.10, 160), 160);
+    setTimeout(() => _blip(180, 0.3,  'sawtooth', 0.12, 60),  310);
+  },
+  // Start game: quick ascending chirp
+  start() { _blip(400, 0.08, 'square', 0.055, 600); },
+  // Kill + combo arpeggio
+  kill(combo) {
+    const f = 580 + Math.min(combo || 0, 24) * 14;
+    _noise(0.10, 0.09);
+    _blip(f, 0.07, 'square', 0.045, f * 0.5);
+  },
+  // Chain explosion
+  chain() { _noise(0.16, 0.12); _blip(300, 0.14, 'sawtooth', 0.07, 90); },
+  // Big boom
+  boom() { _noise(0.3, 0.2); _blip(160, 0.3, 'sawtooth', 0.10, 50); },
+  // Heal
+  heal() { _blip(520, 0.2, 'sine', 0.06, 860); },
+  // Level up: C-E-G arpeggio (step 2 will call this)
+  level() {
+    _blip(523, 0.10, 'square', 0.055);
+    setTimeout(() => _blip(659, 0.10, 'square', 0.055), 85);
+    setTimeout(() => _blip(784, 0.20, 'square', 0.06, 1100), 170);
+  },
+};
+
+// Mute toggle
+function toggleMute() {
+  _muted = !_muted;
+  localStorage.setItem('pixelrun3d_mute', _muted ? '1' : '0');
+  document.getElementById('btn-mute').textContent = _muted ? '🔇' : '🔊';
+}
+document.getElementById('btn-mute').textContent = _muted ? '🔇' : '🔊';
+document.getElementById('btn-mute').addEventListener('pointerdown', e => {
+  e.stopPropagation();   // don't let this bubble to canvas jump handler
+  toggleMute();
+});
+document.addEventListener('keydown', e => {
+  if (e.code === 'KeyM') toggleMute();
+});
+
+// ══════════════════════════════════════════════════════════════
+// ░░  SECTION: STATE
+// ══════════════════════════════════════════════════════════════
+
+let gameState  = 'start';
+let pressed    = false;
+let dist       = 0;
+let runSpeed   = CFG.runSpeedStart;
+let camX       = 0;
+let frontX     = 400;
+let best       = +(localStorage.getItem('pixelrun3d_best') || 0);
+let shake      = 0;
+let hitstopMs  = 0;
+let recoverMs  = 0;
+let tutJumped  = false;
+let godMode    = false;
+let frameCount = 0;
+let fpsTimer   = 0;
+let fpsDisplay = 0;
+let wasGrounded = true;  // for land sfx
+
+const player = {
+  y:          GROUND_Y,
+  prevY:      GROUND_Y,
+  vy:         0,
+  grounded:   true,
+  onRock:     null,
+  jumpHeld:   false,
+  jumpFrames: 0,
+  jumpBuffer: 0,
+  invuln:     0,
+  hearts:     CFG.maxHearts,
+  dead:       false,
+};
+
+/** @type {Array<{type:'pit'|'rock', x:number, w:number, h?:number, mesh?:THREE.Object3D}>} */
+let obstacles = [];
+
+// ══════════════════════════════════════════════════════════════
+// ░░  SECTION: RENDER — Three.js setup
+// ══════════════════════════════════════════════════════════════
+
+const canvas   = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled  = true;
+renderer.shadowMap.type     = THREE.PCFSoftShadowMap;
+renderer.toneMapping        = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.1;
+
+const scene = new THREE.Scene();
+scene.fog        = new THREE.Fog(0x3d1a00, 8, 28);
+scene.background = new THREE.Color(0xff9933);
+
+const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 60);
+
+function resizeRenderer() {
+  const W = window.innerWidth, H = window.innerHeight;
+  renderer.setSize(W, H);
+  camera.aspect = W / H;
+  camera.updateProjectionMatrix();
+  updatePortraitHint();
+}
+window.addEventListener('resize', resizeRenderer);
+resizeRenderer();
+
+// ── Portrait hint ──
+function updatePortraitHint() {
+  const el = document.getElementById('portrait-hint');
+  // Show hint when height > width (portrait) on touch devices
+  const isPortrait  = window.innerHeight > window.innerWidth;
+  const isTouch     = navigator.maxTouchPoints > 0;
+  el.style.opacity  = (isPortrait && isTouch) ? '1' : '0';
+}
+updatePortraitHint();
+window.addEventListener('orientationchange', () => {
+  setTimeout(updatePortraitHint, 300);
+});
+
+// ── Lighting ──
+const ambLight = new THREE.AmbientLight(0xfff0cc, 0.7);
+scene.add(ambLight);
+
+const dirLight = new THREE.DirectionalLight(0xffd070, 1.8);
+dirLight.position.set(6, 8, 4);
+dirLight.castShadow = true;
+dirLight.shadow.mapSize.set(1024, 1024);
+dirLight.shadow.camera.near   = 0.5;
+dirLight.shadow.camera.far    = 40;
+dirLight.shadow.camera.left   = -15;
+dirLight.shadow.camera.right  =  15;
+dirLight.shadow.camera.top    =  8;
+dirLight.shadow.camera.bottom = -4;
+scene.add(dirLight);
+
+const fillLight = new THREE.DirectionalLight(0xff8844, 0.5);
+fillLight.position.set(-3, 2, 6);
+scene.add(fillLight);
+
+// ── Sky ──
+const skyGeo = new THREE.PlaneGeometry(80, 30);
+const skyMat = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.FrontSide, depthWrite: false });
+{
+  const topColor    = new THREE.Color(0x1a0a00);
+  const midColor    = new THREE.Color(0xcc4400);
+  const bottomColor = new THREE.Color(0xff9933);
+  const positions   = skyGeo.attributes.position;
+  const colorArr    = new Float32Array(positions.count * 3);
+  for (let i = 0; i < positions.count; i++) {
+    const t = (positions.getY(i) + 1) * 0.5;
+    const c = t > 0.5
+      ? topColor.clone().lerp(midColor, (1 - t) * 2)
+      : midColor.clone().lerp(bottomColor, (0.5 - t) * 2);
+    colorArr[i * 3] = c.r; colorArr[i * 3 + 1] = c.g; colorArr[i * 3 + 2] = c.b;
+  }
+  skyGeo.setAttribute('color', new THREE.BufferAttribute(colorArr, 3));
+}
+const skyMesh = new THREE.Mesh(skyGeo, skyMat);
+skyMesh.position.set(0, 2, -8);
+skyMesh.renderOrder = -10;
+scene.add(skyMesh);
+
+// ── Mountain layers ──
+const mountainLayers = [];
+function makeMountainLayer(color, z, yOffset, count, wRange, hRange) {
+  const group = new THREE.Group();
+  for (let i = 0; i < count; i++) {
+    const w = wRange[0] + Math.random() * (wRange[1] - wRange[0]);
+    const h = hRange[0] + Math.random() * (hRange[1] - hRange[0]);
+    const mesh = new THREE.Mesh(
+      new THREE.ConeGeometry(w * 0.5, h, 5),
+      new THREE.MeshLambertMaterial({ color })
+    );
+    mesh.position.set(i * (wRange[1] * 1.3) - 10, GY + h * 0.5 + yOffset, z);
+    group.add(mesh);
+  }
+  group.userData.parallaxFactor = Math.abs(z) / 12;
+  scene.add(group);
+  mountainLayers.push(group);
+}
+makeMountainLayer(0x2d1600, -6, 0.4, 8, [1.6, 2.8], [1.0, 2.0]);
+makeMountainLayer(0x4a2200, -4, 0.1, 6, [1.0, 1.8], [0.6, 1.4]);
+makeMountainLayer(0x663300, -2.5, 0,  5, [0.6, 1.2], [0.3, 0.8]);
+
+// ══════════════════════════════════════════════════════════════
+// ── Ground: segmented instanced approach ──
+//
+// Strategy: use two InstancedMesh pools (one for the dirt wall,
+// one for the grass cap). Each "segment" is one continuous run
+// of ground between pits (or before the first pit / after last pit).
+// Segments are recomputed each frame from the obstacle list.
+// Max ~20 segments on screen → no draw call explosion.
+// ══════════════════════════════════════════════════════════════
+
+const GROUND_SEG_POOL = 20;
+
+// Dirt wall segments
+const dirtSegGeo = new THREE.BoxGeometry(1, 1, 0.5);
+const dirtSegMat = new THREE.MeshLambertMaterial({ color: 0x8B4513 });
+const dirtInstanced = new THREE.InstancedMesh(dirtSegGeo, dirtSegMat, GROUND_SEG_POOL);
+dirtInstanced.receiveShadow = true;
+dirtInstanced.count = 0;
+scene.add(dirtInstanced);
+
+// Grass cap segments
+const grassSegGeo = new THREE.BoxGeometry(1, 1, 0.52);
+const grassSegMat = new THREE.MeshLambertMaterial({ color: 0x44cc22 });
+const grassInstanced = new THREE.InstancedMesh(grassSegGeo, grassSegMat, GROUND_SEG_POOL);
+grassInstanced.receiveShadow = true;
+grassInstanced.count = 0;
+scene.add(grassInstanced);
+
+// Pit floor/wall segments (dark chasm shown in pit gaps)
+const pitFloorGeo = new THREE.BoxGeometry(1, 1, 0.52);
+const pitFloorMat = new THREE.MeshLambertMaterial({ color: 0x0a0500 });
+const pitInstanced = new THREE.InstancedMesh(pitFloorGeo, pitFloorMat, 10);
+pitInstanced.count = 0;
+scene.add(pitInstanced);
+
+// Pit side walls (left/right brick faces visible at pit edges)
+const pitWallGeo = new THREE.BoxGeometry(0.08, 1, 0.52);
+const pitWallMat = new THREE.MeshLambertMaterial({ color: 0x5c3010 });
+const pitWallInstanced = new THREE.InstancedMesh(pitWallGeo, pitWallMat, 20);
+pitWallInstanced.count = 0;
+scene.add(pitWallInstanced);
+
+// Reused matrix for instanced updates
+const _mat4 = new THREE.Matrix4();
+
+// Update ground segments based on current obstacles and camera position.
+// Called every frame inside syncScene().
+function updateGroundSegments(camWorldX) {
+  // Build list of pit intervals in world-X space (relative to camera)
+  const viewLeft  = camWorldX - 12;
+  const viewRight = camWorldX + 12;
+
+  // Collect pit ranges visible on screen (world X)
+  const pitRanges = [];
+  for (const o of obstacles) {
+    if (o.type !== 'pit') continue;
+    const wx0 = camWorldX + (o.x - camX) * SCALE;
+    const wx1 = wx0 + o.w * SCALE;
+    if (wx1 < viewLeft - 1 || wx0 > viewRight + 1) continue;
+    pitRanges.push([wx0, wx1, o]);
+  }
+  pitRanges.sort((a, b) => a[0] - b[0]);
+
+  // Build ground segments: runs of solid ground between pits
+  const groundSegs = [];   // [{x0, x1}]
+  let cursor = viewLeft;
+  for (const [px0, px1] of pitRanges) {
+    if (cursor < px0) groundSegs.push({ x0: cursor, x1: px0 });
+    cursor = px1;
+  }
+  if (cursor < viewRight) groundSegs.push({ x0: cursor, x1: viewRight });
+
+  // Update dirt instanced mesh
+  let dirtCount = 0;
+  for (const seg of groundSegs) {
+    if (dirtCount >= GROUND_SEG_POOL) break;
+    const w = seg.x1 - seg.x0;
+    const cx = seg.x0 + w * 0.5;
+    const cy = GY - GROUND_WALL_H * 0.5;
+    _mat4.makeScale(w, GROUND_WALL_H, 1);
+    _mat4.setPosition(cx, cy, GROUND_Z);
+    dirtInstanced.setMatrixAt(dirtCount++, _mat4);
+  }
+  dirtInstanced.count = dirtCount;
+  dirtInstanced.instanceMatrix.needsUpdate = true;
+
+  // Update grass cap instanced mesh
+  let grassCount = 0;
+  for (const seg of groundSegs) {
+    if (grassCount >= GROUND_SEG_POOL) break;
+    const w  = seg.x1 - seg.x0;
+    const cx = seg.x0 + w * 0.5;
+    _mat4.makeScale(w, GRASS_H, 1);
+    _mat4.setPosition(cx, GY + GRASS_H * 0.5, GROUND_Z);
+    grassInstanced.setMatrixAt(grassCount++, _mat4);
+  }
+  grassInstanced.count = grassCount;
+  grassInstanced.instanceMatrix.needsUpdate = true;
+
+  // Update pit floor (deep dark box) and side walls
+  let pitFloorCount = 0, pitWallCount = 0;
+  for (const [px0, px1, o] of pitRanges) {
+    if (pitFloorCount >= 10) break;
+    const w  = px1 - px0;
+    const cx = px0 + w * 0.5;
+    // Pit floor: deep below ground
+    const pitDepth = GROUND_WALL_H * 2.5;
+    _mat4.makeScale(w, pitDepth, 1);
+    _mat4.setPosition(cx, GY - pitDepth * 0.5 - 0.01, GROUND_Z);
+    pitInstanced.setMatrixAt(pitFloorCount++, _mat4);
+
+    // Left wall
+    if (pitWallCount < 20) {
+      _mat4.makeScale(1, GROUND_WALL_H * 1.4, 1);
+      _mat4.setPosition(px0 + 0.04, GY - GROUND_WALL_H * 0.7, GROUND_Z);
+      pitWallInstanced.setMatrixAt(pitWallCount++, _mat4);
+    }
+    // Right wall
+    if (pitWallCount < 20) {
+      _mat4.makeScale(1, GROUND_WALL_H * 1.4, 1);
+      _mat4.setPosition(px1 - 0.04, GY - GROUND_WALL_H * 0.7, GROUND_Z);
+      pitWallInstanced.setMatrixAt(pitWallCount++, _mat4);
+    }
+  }
+  pitInstanced.count = pitFloorCount;
+  pitInstanced.instanceMatrix.needsUpdate = true;
+  pitWallInstanced.count = pitWallCount;
+  pitWallInstanced.instanceMatrix.needsUpdate = true;
+}
+
+// ── Rock pool ──
+const ROCK_POOL_SIZE = 16;
+const rockPool = [];
+function makeRockMesh() {
+  const group = new THREE.Group();
+  // Body (unit cube, scaled per rock)
+  const body = new THREE.Mesh(
+    new THREE.BoxGeometry(1, 1, 0.45),
+    new THREE.MeshLambertMaterial({ color: 0x8f978f })
+  );
+  body.castShadow = true;
+  group.add(body);
+  // Lighter top cap
+  const cap = new THREE.Mesh(
+    new THREE.BoxGeometry(1.06, 0.14, 0.50),
+    new THREE.MeshLambertMaterial({ color: 0xbfc8b8 })
+  );
+  // cap sits at top: body center is at 0, half-height is 0.5, so cap center = 0.5 + 0.07
+  cap.position.y = 0.57;
+  group.add(cap);
+  group.visible = false;
+  scene.add(group);
+  return group;
+}
+for (let i = 0; i < ROCK_POOL_SIZE; i++) {
+  rockPool.push({ mesh: makeRockMesh(), used: false });
+}
+
+function acquireRockMesh() {
+  for (const p of rockPool) if (!p.used) { p.used = true; return p.mesh; }
+  return null;
+}
+function releaseRockMesh(mesh) {
+  for (const p of rockPool) {
+    if (p.mesh === mesh) { p.used = false; p.mesh.visible = false; break; }
+  }
+}
+
+function releaseObstacle(o) {
+  if (!o.mesh) return;
+  if (o.type === 'rock') releaseRockMesh(o.mesh);
+  o.mesh = null;
+}
+
+// ── Torches ──
+const TORCH_COUNT = 4;
+const torches = [];
+for (let i = 0; i < TORCH_COUNT; i++) {
+  const light = new THREE.PointLight(0xff6600, 2.5, 4);
+  scene.add(light);
+  const stick = new THREE.Mesh(
+    new THREE.BoxGeometry(0.06, 0.3, 0.06),
+    new THREE.MeshLambertMaterial({ color: 0x5c3200 })
+  );
+  scene.add(stick);
+  const flame = new THREE.Mesh(
+    new THREE.SphereGeometry(0.07, 4, 4),
+    new THREE.MeshBasicMaterial({ color: 0xffcc00 })
+  );
+  scene.add(flame);
+  torches.push({ light, stick, flame, logicX: i * 400 + 200 });
+}
+
+// ── Player mesh (voxel character) ──
+const playerGroup = new THREE.Group();
+scene.add(playerGroup);
+
+const SKIN_COLOR = 0xf0c080;
+const BODY_COLOR = 0x2255cc;
+const LEG_COLOR  = 0x334488;
+const HAIR_COLOR = 0x331100;
+const SHOE_COLOR = 0x221100;
+
+function addBox(parent, color, x, y, z, w, h, d) {
+  const mesh = new THREE.Mesh(
+    new THREE.BoxGeometry(w, h, d),
+    new THREE.MeshLambertMaterial({ color })
+  );
+  mesh.position.set(x, y, z);
+  mesh.castShadow = true;
+  parent.add(mesh);
+  return mesh;
+}
+
+const pHead  = addBox(playerGroup, SKIN_COLOR,  0,     0.42,  0,     0.22, 0.22, 0.22);
+addBox(pHead,  HAIR_COLOR,   0,  0.10,  0,     0.23, 0.07, 0.24);
+addBox(pHead,  0x222222,     0.055, 0.02, 0.112, 0.05, 0.05, 0.02);
+addBox(pHead,  0x222222,    -0.055, 0.02, 0.112, 0.05, 0.05, 0.02);
+const pBody  = addBox(playerGroup, BODY_COLOR,  0,     0.17,  0,     0.20, 0.22, 0.14);
+const pArmL  = addBox(playerGroup, BODY_COLOR, -0.14,  0.17,  0,     0.08, 0.20, 0.10);
+const pArmR  = addBox(playerGroup, BODY_COLOR,  0.14,  0.17,  0,     0.08, 0.20, 0.10);
+const pLegL  = addBox(playerGroup, LEG_COLOR,  -0.065,-0.025, 0,     0.09, 0.22, 0.12);
+const pLegR  = addBox(playerGroup, LEG_COLOR,   0.065,-0.025, 0,     0.09, 0.22, 0.12);
+const pShoeL = addBox(playerGroup, SHOE_COLOR, -0.065,-0.155, 0.02,  0.10, 0.07, 0.14);
+const pShoeR = addBox(playerGroup, SHOE_COLOR,  0.065,-0.155, 0.02,  0.10, 0.07, 0.14);
+
+// ── Particle system ──
+const MAX_PARTICLES = 120;
+const particles = [];
+for (let i = 0; i < MAX_PARTICLES; i++) {
+  const mesh = new THREE.Mesh(
+    new THREE.BoxGeometry(0.07, 0.07, 0.07),
+    new THREE.MeshBasicMaterial({ color: 0xffffff })
+  );
+  mesh.visible = false;
+  scene.add(mesh);
+  particles.push({ mesh, life: 0, vx: 0, vy: 0, vz: 0 });
+}
+
+function spawnParticles(wx, wy, color, n, spread) {
+  let spawned = 0;
+  for (const p of particles) {
+    if (p.life > 0) continue;
+    p.mesh.visible = true;
+    p.mesh.material.color.setHex(color);
+    p.mesh.position.set((wx - camX) * SCALE, ly(wy), GROUND_Z + 0.1);
+    const a  = Math.random() * Math.PI * 2;
+    const sp = 0.03 + Math.random() * spread * 0.03;
+    p.vx = Math.cos(a) * sp;
+    p.vy = Math.abs(Math.sin(a)) * sp + 0.04;
+    p.vz = (Math.random() - 0.5) * 0.03;
+    p.life = 1.0;
+    if (++spawned >= n) break;
+  }
+}
+
+// ══════════════════════════════════════════════════════════════
+// ░░  SECTION: LOGIC
+// ══════════════════════════════════════════════════════════════
+
+function overPit(logicX) {
+  for (const o of obstacles) {
+    if (o.type === 'pit' && logicX > o.x + 2 && logicX < o.x + o.w - 2) return true;
+  }
+  return false;
+}
+
+function rockSupportAt(logicX, logicY) {
+  const left = logicX + 2, right = logicX + 10;
+  for (const o of obstacles) {
+    if (o.type !== 'rock') continue;
+    const rockTopY = GROUND_Y - o.h;
+    if (Math.abs(logicY - rockTopY) <= 2 && right > o.x + 2 && left < o.x + o.w - 2) return o;
+  }
+  return null;
+}
+
+function minJumpGap(speed) { return speed * 15; }
+
+function maxPitGap() {
+  const airTime = (CFG.jumpV * 2) / CFG.gravity;
+  return Math.min(PIT_MAX_W, runSpeed * airTime * 0.72);
+}
+
+function spawnAhead() {
+  while (frontX < camX + BASE_W + 160) {
+    const warm = dist < 200;
+    const r    = Math.random();
+    let type;
+    if (warm)             type = r < 0.10 ? 'pit' : 'rock';
+    else if (dist < 1500) type = r < 0.28 ? 'pit' : 'rock';
+    else                  type = r < 0.32 ? 'pit' : 'rock';
+
+    if (type === 'pit') {
+      const minW = warm ? 30 : 28;
+      const maxW = Math.max(minW + 4, maxPitGap());
+      const w    = minW + Math.random() * (maxW - minW);
+      const prevObs = obstacles[obstacles.length - 1];
+      if (prevObs) {
+        const prevEnd = prevObs.type === 'pit'
+          ? prevObs.x + prevObs.w
+          : prevObs.x + (prevObs.w || 20);
+        const needed = minJumpGap(runSpeed) * 0.8;
+        if (frontX - prevEnd < needed) frontX = prevEnd + needed;
+      }
+      obstacles.push({ type: 'pit', x: frontX, w, mesh: null });
+      frontX += w + 60 + Math.random() * 50;
+    } else {
+      const isLow = Math.random() < 0.6;
+      const h = isLow ? 12 + Math.random() * 8 : 24 + Math.random() * 14;
+      const w = 14 + Math.random() * 6;
+      obstacles.push({ type: 'rock', x: frontX, w, h, mesh: null });
+      frontX += w + 80 + Math.random() * 60;
+    }
+    // ENEMY_SPAWN_SLOT
+    // CHEST_SPAWN_SLOT
+  }
+}
+
+function doJump() {
+  const boost = player.onRock ? CFG.rockJumpMul : 1.0;
+  player.vy        = -CFG.jumpV * boost;
+  player.grounded  = false;
+  player.jumpHeld  = pressed;
+  player.jumpFrames = 0;
+  player.jumpBuffer = 0;
+  player.onRock    = null;
+  tutJumped        = true;
+  SFX.jump(pressed);  // pitch hint: held = going higher
+  spawnParticles(camX + PLAYER_X + 6, player.y, 0x88aaff, 6, 4);
+}
+
+function fallInPit() {
+  if (!godMode) {
+    player.hearts--;
+    shake = 10;
+    SFX.pit();
+    spawnParticles(camX + PLAYER_X, GROUND_Y - 8, 0x4499ff, 12, 6);
+    if (player.hearts <= 0) { die(); return; }
+  }
+  const pwx = camX + PLAYER_X;
+  let endX = pwx;
+  for (const o of obstacles) {
+    if (o.type === 'pit' && pwx > o.x && pwx < o.x + o.w) { endX = o.x + o.w; break; }
+  }
+  camX            += (endX - pwx) + 4;
+  player.y         = GROUND_Y;
+  player.vy        = 0;
+  player.grounded  = true;
+  player.onRock    = null;
+  player.jumpHeld  = false;
+  player.jumpBuffer = 0;
+  player.invuln    = CFG.invulnFrames;
+  recoverMs        = 300;
+}
+
+function hurt() {
+  if (godMode || player.invuln > 0) return;
+  player.hearts--;
+  player.invuln = CFG.invulnFrames;
+  shake = 7;
+  SFX.rockHit();
+  spawnParticles(camX + PLAYER_X + 6, player.y - 8, 0xff4444, 10, 5);
+  if (player.hearts <= 0) die();
+}
+
+function die() {
+  if (gameState !== 'play') return;
+  gameState    = 'dead';
+  player.dead  = true;
+  shake        = 10;
+  SFX.die();
+  const sc = Math.floor(dist / 10);
+  if (sc > best) { best = sc; localStorage.setItem('pixelrun3d_best', best); }
+  document.getElementById('dead-score').textContent =
+    Math.floor(dist / 10) + ' m · ' + sc + ' 分';
+  document.getElementById('dead-best').textContent = '最高分 ' + best;
+  document.getElementById('screen-dead').classList.remove('hidden');
+}
+
+function startGame() {
+  dist      = 0;
+  runSpeed  = CFG.runSpeedStart;
+  camX      = 0;
+  frontX    = 400;
+  shake     = 0;
+  hitstopMs = 0;
+  recoverMs = 0;
+  tutJumped  = false;
+  frameCount = 0;
+  fpsTimer   = 0;
+  wasGrounded = true;
+
+  player.y          = GROUND_Y;
+  player.prevY      = GROUND_Y;
+  player.vy         = 0;
+  player.grounded   = true;
+  player.onRock     = null;
+  player.jumpHeld   = false;
+  player.jumpFrames = 0;
+  player.jumpBuffer = 0;
+  player.invuln     = 0;
+  player.hearts     = CFG.maxHearts;
+  player.dead       = false;
+
+  for (const o of obstacles) releaseObstacle(o);
+  obstacles = [];
+  for (const p of particles) { p.life = 0; p.mesh.visible = false; }
+
+  document.getElementById('screen-start').classList.add('hidden');
+  document.getElementById('screen-dead').classList.add('hidden');
+  document.getElementById('tut').style.opacity = '1';
+
+  gameState = 'play';
+  SFX.start();
+  spawnAhead();
+}
+
+// ── Main update (fixed 60 Hz) ──
+function update() {
+  if (gameState !== 'play') return;
+
+  runSpeed = Math.min(CFG.runSpeedMax, CFG.runSpeedStart + dist * CFG.runAccelPerDist);
+  camX    += runSpeed;
+  dist    += runSpeed;
+
+  const pwx = camX + PLAYER_X;
+  player.prevY = player.y;
+
+  if (player.onRock && !rockSupportAt(pwx, player.y)) {
+    player.grounded = false;
+    player.onRock   = null;
+  }
+
+  // Vertical physics
+  if (!player.grounded) {
+    player.jumpFrames++;
+    if (player.jumpHeld && player.vy < 0 && player.jumpFrames < CFG.holdFramesMax) {
+      player.vy += CFG.gravity * CFG.holdGravMul;
+    } else {
+      player.vy += CFG.gravity;
+    }
+    player.y += player.vy;
+
+    if (player.y >= GROUND_Y && !overPit(pwx)) {
+      player.y        = GROUND_Y;
+      player.vy       = 0;
+      player.grounded = true;
+      player.onRock   = null;
+      player.jumpHeld = false;
+      if (player.jumpBuffer > 0) doJump();
+    }
+  } else if (!player.onRock && overPit(pwx)) {
+    player.grounded = false;
+  }
+
+  if (player.jumpBuffer > 0) player.jumpBuffer--;
+
+  // Land sound (transition air → ground)
+  if (!wasGrounded && player.grounded) SFX.land();
+  wasGrounded = player.grounded;
+
+  // Fall too deep
+  if (player.y > GROUND_Y + 20 && overPit(pwx)) { fallInPit(); return; }
+  if (player.y > BASE_H + 30)                    { fallInPit(); return; }
+
+  if (player.invuln > 0) player.invuln--;
+
+  // Rock collisions
+  for (const o of obstacles) {
+    if (o.type !== 'rock') continue;
+    const rockTopY = GROUND_Y - o.h;
+    const pLeft    = pwx + 2, pRight = pwx + 10;
+    const rLeft    = o.x + 2, rRight = o.x + o.w - 2;
+    const pTop     = player.y - 16;
+
+    if (pRight > o.x && pLeft < o.x + o.w && pTop < GROUND_Y && player.y > rockTopY) {
+      const fromAbove = player.vy >= 0 && player.prevY <= rockTopY + 3
+                        && pRight > rLeft && pLeft < rRight;
+      if (fromAbove) {
+        player.y        = rockTopY;
+        player.vy       = 0;
+        player.grounded = true;
+        player.onRock   = o;
+        player.jumpHeld = false;
+        if (player.jumpBuffer > 0) doJump();
+      } else {
+        hurt();
+        hitstopMs = Math.max(hitstopMs, 60);
+      }
+    }
+  }
+
+  // Cull off-screen obstacles
+  for (const o of obstacles) {
+    if (o.x + (o.w || 0) < camX - 100) {
+      releaseObstacle(o);
+      o._remove = true;
+    }
+  }
+  obstacles = obstacles.filter(o => !o._remove);
+
+  spawnAhead();
+
+  // ENEMY_UPDATE_SLOT
+  // PROJECTILE_UPDATE_SLOT
+  // ITEM_UPDATE_SLOT
+}
+
+// ══════════════════════════════════════════════════════════════
+// ░░  SECTION: RENDER — sync 3D scene to logic state
+// ══════════════════════════════════════════════════════════════
+
+let camWorldX    = 0;
+let cameraShakeX = 0, cameraShakeY = 0;
+
+function syncScene() {
+  // ── Sky / mountains (follow camera) ──
+  skyMesh.position.x = camWorldX;
+  for (const layer of mountainLayers) {
+    layer.position.x = camWorldX * (1 - layer.userData.parallaxFactor);
+  }
+
+  // ── Ground segments (instanced, recomputed every frame) ──
+  updateGroundSegments(camWorldX);
+
+  // ── Rock obstacles ──
+  for (const o of obstacles) {
+    if (o.type !== 'rock') continue;
+    if (!o.mesh) o.mesh = acquireRockMesh();
+    if (!o.mesh) continue;
+    o.mesh.visible = true;
+    const wx = (o.x - camX) * SCALE;
+    const rw = lw(o.w);
+    const rh = lh(o.h);
+    o.mesh.scale.set(rw, rh, 1);
+    // Rock top surface = GY; rock center = GY + rh/2
+    o.mesh.position.set(camWorldX + wx + rw * 0.5, GY + rh * 0.5, GROUND_Z);
+  }
+  // ENEMY_RENDER_SLOT
+
+  // ── Torches ──
+  for (const t of torches) {
+    const wx     = (t.logicX - camX) * SCALE;
+    const worldX = camWorldX + wx;
+    t.light.position.x = worldX;
+    t.stick.position.set(worldX, GY + 0.3, 0.5);
+    t.flame.position.set(worldX, GY + 0.55, 0.5);
+    t.light.position.set(worldX, GY + 0.55, 0.5);
+    t.light.intensity = 2.0 + Math.sin(Date.now() * 0.013 + t.logicX) * 0.6;
+    t.flame.material.color.setHex(Math.random() < 0.1 ? 0xff4400 : 0xffcc00);
+    if (wx < -4) t.logicX += TORCH_COUNT * 400;
+  }
+
+  // ── Player ──
+  const playerScreenX = PLAYER_X * SCALE;
+  const playerWorldX  = camWorldX + playerScreenX - BASE_W * SCALE * 0.5;
+  const playerWorldY  = ly(player.y);
+
+  const shouldHide = player.invuln > 0
+    && player.invuln <= CFG.invulnFrames - 10
+    && Math.floor(player.invuln / 4) % 2 === 0;
+  playerGroup.visible = !shouldHide && !player.dead;
+  playerGroup.position.set(
+    playerWorldX + cameraShakeX,
+    playerWorldY + cameraShakeY,
+    GROUND_Z + 0.05
+  );
+  animatePlayer();
+
+  // ── Particles ──
+  for (const p of particles) {
+    if (p.life <= 0) continue;
+    p.mesh.position.x += p.vx;
+    p.mesh.position.y += p.vy;
+    p.mesh.position.z += p.vz;
+    p.vy  -= 0.004;
+    p.life -= 0.04;
+    if (p.life <= 0) p.mesh.visible = false;
+  }
+
+  // ── Camera ──
+  const targetX = playerWorldX + 0.5;
+  camWorldX += (targetX - camWorldX) * 0.12;
+
+  if (shake > 0) {
+    cameraShakeX = (Math.random() - 0.5) * shake * 0.015;
+    cameraShakeY = (Math.random() - 0.5) * shake * 0.015;
+    shake *= 0.84;
+    if (shake < 0.1) shake = 0;
+  } else {
+    cameraShakeX = 0;
+    cameraShakeY = 0;
+  }
+
+  const camY = playerWorldY + 0.6;
+  camera.position.set(camWorldX + cameraShakeX, camY + 0.4 + cameraShakeY, 5.5);
+  camera.lookAt(camWorldX, camY - 0.4, 0);
+}
+
+// ══════════════════════════════════════════════════════════════
+// ░░  SECTION: FX — player animation
+// ══════════════════════════════════════════════════════════════
+
+let animT = 0;
+
+function animatePlayer() {
+  const isAir  = !player.grounded;
+  const isHurt = player.invuln > CFG.invulnFrames - 20;
+  const freq   = 0.28, swing = Math.sin(animT * freq) * 0.25;
+
+  if (isAir) {
+    pArmL.rotation.z =  0.6; pArmR.rotation.z = -0.6;
+    pLegL.rotation.x = -0.3; pLegR.rotation.x =  0.3;
+    pHead.rotation.x = player.vy < 0 ? -0.15 : 0.1;
+  } else {
+    pArmL.rotation.z =  swing * 0.6; pArmR.rotation.z = -swing * 0.6;
+    pArmL.rotation.x =  swing;       pArmR.rotation.x = -swing;
+    pLegL.rotation.x = -swing;       pLegR.rotation.x =  swing;
+    pHead.rotation.x = 0;
+    pBody.position.y  = 0.17  + Math.abs(Math.sin(animT * freq)) * 0.02;
+    pShoeL.position.y = -0.155 + Math.abs(Math.cos(animT * freq + Math.PI)) * 0.03;
+    pShoeR.position.y = -0.155 + Math.abs(Math.cos(animT * freq)) * 0.03;
+  }
+
+  const emissiveHex = isHurt ? 0x441100 : 0x000000;
+  playerGroup.traverse(c => {
+    if (c.isMesh && c.material && c.material.emissive) {
+      c.material.emissive.setHex(emissiveHex);
+    }
+  });
+}
+
+// ══════════════════════════════════════════════════════════════
+// ░░  SECTION: UI — HUD updates
+// ══════════════════════════════════════════════════════════════
+
+function updateHUD() {
+  let h = '';
+  for (let i = 0; i < CFG.maxHearts; i++) h += i < player.hearts ? '❤️' : '🖤';
+  document.getElementById('hearts').textContent     = h;
+  document.getElementById('score-num').textContent  = Math.floor(dist / 10);
+  document.getElementById('score-dist').textContent = Math.floor(dist / 10) + ' m';
+  document.getElementById('score-best').textContent = 'BEST ' + best;
+
+  if (tutJumped) document.getElementById('tut').style.opacity = '0';
+
+  const urlParams = new URLSearchParams(location.search);
+  if (godMode || urlParams.has('debug')) {
+    const dbg = document.getElementById('debug-hud');
+    dbg.style.display = 'block';
+    dbg.textContent   = `FPS:${fpsDisplay} SPD:${runSpeed.toFixed(2)} DIST:${Math.floor(dist)} OBS:${obstacles.length}${godMode ? ' [GOD]' : ''}`;
+  }
+}
+
+// ══════════════════════════════════════════════════════════════
+// ░░  SECTION: INPUT
+// ══════════════════════════════════════════════════════════════
+
+// Single source of truth: Pointer Events only.
+// No separate touch listeners → no double-fire risk.
+
+function pressDown() {
+  unlockAudio();
+  if (gameState === 'start' || gameState === 'dead') {
+    startGame();
+    return;
+  }
+  if (gameState !== 'play') return;
+  pressed = true;
+  if (player.grounded) {
+    doJump();
+  } else {
+    player.jumpBuffer = 9;
+  }
+}
+
+function pressUp() {
+  pressed          = false;
+  player.jumpHeld  = false;
+}
+
+// Canvas pointer events (jump / hold)
+canvas.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  pressDown();
+}, { passive: false });
+
+canvas.addEventListener('pointerup', e => {
+  e.preventDefault();
+  pressUp();
+}, { passive: false });
+
+canvas.addEventListener('pointercancel', e => {
+  e.preventDefault();
+  pressUp();
+}, { passive: false });
+
+// Keyboard
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space') {
+    e.preventDefault();
+    pressDown();
+  }
+});
+document.addEventListener('keyup', e => {
+  if (e.code === 'Space') {
+    e.preventDefault();
+    pressUp();
+  }
+});
+
+// UI buttons (pointer events, stopPropagation so they don't double-fire pressDown)
+document.getElementById('btn-start').addEventListener('pointerdown', e => {
+  e.stopPropagation();
+  unlockAudio();
+  startGame();
+});
+document.getElementById('btn-retry').addEventListener('pointerdown', e => {
+  e.stopPropagation();
+  unlockAudio();
+  startGame();
+});
+
+// Tab visibility
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { pressed = false; player.jumpHeld = false; }
+});
+
+// ══════════════════════════════════════════════════════════════
+// ░░  SECTION: DEBUG
+// ══════════════════════════════════════════════════════════════
+
+const urlParams = new URLSearchParams(location.search);
+if (urlParams.has('debug')) godMode = true;
+
+function validatePits() {
+  const airTime = (CFG.jumpV * 2) / CFG.gravity;
+  const maxJump = runSpeed * airTime;
+  const violations = [];
+  for (const o of obstacles) {
+    if (o.type === 'pit' && o.w > maxJump)
+      violations.push({ x: o.x, w: o.w, maxAllowed: maxJump });
+  }
+  return { ok: violations.length === 0, violations };
+}
+
+function validateRunways() {
+  const pits = obstacles.filter(o => o.type === 'pit').sort((a, b) => a.x - b.x);
+  const violations = [];
+  for (let i = 1; i < pits.length; i++) {
+    const gap    = pits[i].x - (pits[i - 1].x + pits[i - 1].w);
+    const needed = minJumpGap(runSpeed) * 0.75;
+    if (gap < needed) violations.push({ gap, needed, x: pits[i].x });
+  }
+  return { ok: violations.length === 0, violations };
+}
+
+// Validate that overPit() returns false for solid-ground positions
+// (confirms ground-segment logic matches physics logic)
+function validateGroundSolid() {
+  // Sample every 10 logic pixels across current view, skip pit zones
+  const errors = [];
+  for (let lx = camX; lx < camX + BASE_W; lx += 10) {
+    const inPit = overPit(lx);
+    // Check no obstacle has rock logic while overPit says false (consistency only)
+    // Main check: no two adjacent pits with gap < minJumpGap
+    if (!inPit) {
+      // If player were standing here, it should be safe — no active pit
+      for (const o of obstacles) {
+        if (o.type === 'pit' && lx > o.x && lx < o.x + o.w) {
+          errors.push({ lx, pit: o }); // overPit should have caught this
+        }
+      }
+    }
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+window.__g = {
+  get state()  { return gameState; },
+  get dist()   { return Math.floor(dist); },
+  get speed()  { return runSpeed; },
+  get hearts() { return player.hearts; },
+  get obs()    { return obstacles.length; },
+
+  step(n = 1) {
+    for (let i = 0; i < n; i++) {
+      if (gameState === 'play') { update(); animT++; }
+    }
+    return { dist: Math.floor(dist), speed: runSpeed.toFixed(2), hearts: player.hearts, obs: obstacles.length };
+  },
+
+  stats() {
+    const pits    = obstacles.filter(o => o.type === 'pit');
+    const rocks   = obstacles.filter(o => o.type === 'rock');
+    const pVal    = validatePits();
+    const rVal    = validateRunways();
+    const gsVal   = validateGroundSolid();
+    const airTime = (CFG.jumpV * 2) / CFG.gravity;
+    return {
+      dist:              Math.floor(dist),
+      speed:             runSpeed,
+      maxJumpDist:       (runSpeed * airTime).toFixed(1),
+      pits:              pits.length,
+      rocks:             rocks.length,
+      pitOK:             pVal.ok,
+      pitViolations:     pVal.violations,
+      runwayOK:          rVal.ok,
+      runwayViolations:  rVal.violations,
+      groundSolidOK:     gsVal.ok,
+      groundSolidErrors: gsVal.errors,
+    };
+  },
+
+  god(on = true) { godMode = on; return godMode; },
+  start()        { startGame(); return 'started'; },
+  forcePit()     { if (gameState === 'play') fallInPit(); return player.hearts; },
+  mute(on)       { _muted = on !== false; return _muted; },
+};
+
+console.log('[PixelRun 3D v1.1] __g.start() | __g.step(600) | __g.stats() | __g.god()');
+
+// ══════════════════════════════════════════════════════════════
+// ░░  SECTION: MAIN LOOP
+// ══════════════════════════════════════════════════════════════
+
+let lastTime = performance.now(), acc = 0;
+
+function loop(now) {
+  requestAnimationFrame(loop);
+
+  let dt = now - lastTime;
+  lastTime = now;
+  if (dt > 100) dt = 100;
+
+  frameCount++;
+  fpsTimer += dt;
+  if (fpsTimer >= 1000) {
+    fpsDisplay = frameCount;
+    frameCount = 0;
+    fpsTimer  -= 1000;
+  }
+
+  if (gameState === 'play') {
+    if (hitstopMs > 0) {
+      hitstopMs -= dt;
+    } else if (recoverMs > 0) {
+      recoverMs -= dt;
+    } else {
+      acc += dt;
+      let steps = 0;
+      while (acc >= FIXED && steps < 5) {
+        update();
+        animT++;
+        acc  -= FIXED;
+        steps++;
+      }
+      if (acc > FIXED * 5) acc = 0;
+    }
+  }
+
+  syncScene();
+  updateHUD();
+  renderer.render(scene, camera);
+}
+
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
